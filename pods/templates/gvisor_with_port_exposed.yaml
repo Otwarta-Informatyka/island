@@ -1,0 +1,66 @@
+
+apiVersion: v1
+kind: Pod
+
+metadata:
+  name: gvisor-with-port-exposed
+  labels:
+    app: esit-island
+    component: sandbox
+
+spec:
+  runtimeClassName: gvisor
+  automountServiceAccountToken: false
+  restartPolicy: Never
+
+  containers:
+    - name: sandbox
+      image: esit-island-sandbox:0.1.0
+      imagePullPolicy: Never
+
+      workingDir: /workspace
+
+      securityContext:
+        privileged: false
+        capabilities:
+          add:
+            - ALL
+        seccompProfile:
+          type: Unconfined
+
+      resources:
+        requests:
+          memory: "512Mi"
+          cpu: "500m"
+        limits:
+          memory: "2Gi"
+          cpu: "2"
+          ephemeral-storage: "12Gi"
+
+      readinessProbe:
+        exec:
+          command: ["docker", "info"]
+        initialDelaySeconds: 2
+        periodSeconds: 5
+        timeoutSeconds: 5
+
+      ports:
+        - name: http
+          containerPort: 80
+          protocol: TCP
+
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+
+        - name: docker-data
+          mountPath: /var/lib/docker
+
+  volumes:
+    - name: workspace
+      emptyDir:
+        sizeLimit: 2Gi
+
+    - name: docker-data
+      emptyDir:
+        sizeLimit: 8Gi

@@ -1,0 +1,10 @@
+setup/kubeconfig
+setup/kubectl
+setup/kubectl.sha256
+setup/kind
+__pycache__/
+*.pyc
+.venv/
+venv/
+logs/
+include/inout/*

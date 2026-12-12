@@ -1,0 +1,278 @@
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import time
+
+import yaml
+from kubernetes import client, config
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[2]
+
+class SandboxManager:
+
+    def __init__(self, namespace="default"):
+        config.load_kube_config(
+            config_file=str(ROOT / "setup/kubeconfig")
+        )
+
+        self.api = client.CoreV1Api()
+        self.namespace = namespace
+
+    def create(self, sandbox_id, lifetime=600):
+        template = (
+            ROOT / "pods/templates/"
+            "gvisor_with_port_exposed.yaml"
+        )
+
+        with open(template, encoding="utf-8") as file:
+            manifest = yaml.safe_load(file)
+
+        name = f"esit-sandbox-{sandbox_id}"
+        manifest["metadata"]["name"] = name
+
+        if type(lifetime) is not int or lifetime <= 0:
+            raise ValueError("Lifetime must be a positive integer")
+
+        manifest["spec"]["activeDeadlineSeconds"] = lifetime
+        manifest["spec"]["restartPolicy"] = "Never"
+        manifest["spec"]["terminationGracePeriodSeconds"] = 5
+
+        manifest["metadata"].setdefault("labels", {})
+        manifest["metadata"]["labels"]["esit-sandbox-instance"] = uuid4().hex
+
+        return self.api.create_namespaced_pod(
+            namespace=self.namespace,
+            body=manifest
+        )
+
+    def delete(self, name):
+        return self.api.delete_namespaced_pod(
+            name=name,
+            namespace=self.namespace
+        )
+    
+    def expose(self, pod, port):
+        port = int(port)
+
+        if not 1 <= port <= 65535:
+            raise ValueError("Invalid port number")
+
+        manifest = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": pod.metadata.name,
+                "labels": {
+                    "app": "esit-island"
+                },
+                "ownerReferences": [
+                    {
+                        "apiVersion": "v1",
+                        "kind": "Pod",
+                        "name": pod.metadata.name,
+                        "uid": pod.metadata.uid
+                    }
+                ]
+            },
+            "spec": {
+                "type": "NodePort",
+                "selector": {
+                    "esit-sandbox-instance":
+                        pod.metadata.labels["esit-sandbox-instance"]
+                },
+                "ports": [
+                    {
+                        "protocol": "TCP",
+                        "port": port,
+                        "targetPort": port
+                    }
+                ]
+            }
+        }
+
+        service = self.api.create_namespaced_service(
+            namespace=self.namespace,
+            body=manifest
+        )
+
+        return service.spec.ports[0].node_port
+
+    def build(self, pod, problem_id, timeout=300):
+        if type(problem_id) is not int or problem_id <= 0:
+            raise ValueError("Invalid problem_id")
+        _, output = self._exec(
+            pod,
+            ["env", "DOCKER_BUILDKIT=1", 
+             "docker", "build", "--network=host",
+             "-t", "esit-challenge:local",
+             "-f", f"/workspace/{problem_id}.dockerfile", "/workspace"],
+            timeout=timeout,
+        )
+        return output
+
+    def run(self, pod, timeout=30):
+        _, output = self._exec(
+            pod,
+            ["docker", "run", "-d", "--network", "host",
+             "--name", "challenge", "esit-challenge:local"],
+            timeout=timeout,
+        )
+        return output.strip()
+
+    def upload(self, pod, problem_id, *, input_dir=None, timeout=120):
+        if type(problem_id) is not int or problem_id <= 0:
+            raise ValueError("Invalid problem_id")
+
+        base = Path(input_dir) if input_dir is not None else (
+            ROOT / "include/inout" / str(problem_id)
+        )
+
+        source = base / "files"
+        dockerfile = source / f"{problem_id}.dockerfile"
+
+        if not source.is_dir() or source.is_symlink():
+            raise FileNotFoundError(source)
+
+        if not dockerfile.is_file() or dockerfile.is_symlink():
+            raise FileNotFoundError(dockerfile)
+
+        with tempfile.TemporaryFile() as archive:
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                tar.add(source, arcname=".", filter=self._tar_filter)
+
+            archive.seek(0)
+
+            self._exec(
+                pod,
+                ["tar", "--no-same-owner", "--no-same-permissions",
+                "-xf", "-", "-C", "/workspace"],
+                stdin=archive,
+                timeout=timeout
+            )
+    
+    @staticmethod
+    def _tar_filter(member):
+        if not (member.isfile() or member.isdir()):
+            raise ValueError(f"Unsupported archive entry: {member.name}")
+        return member
+
+    def wait_until_ready(self, pod, timeout=60):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            current = self._live_pod(pod)
+            if current.status.phase == "Running" and any(
+                condition.type == "Ready" and condition.status == "True"
+                for condition in (current.status.conditions or [])
+            ):
+                return current
+            time.sleep(1)
+        raise TimeoutError(f"Docker daemon not ready in {pod.metadata.name}")
+
+    def wait_for_port(self, pod, port, timeout=30):
+        port = int(port)
+
+        if not 1 <= port <= 65535:
+            raise ValueError("Invalid port number")
+
+        deadline = time.monotonic() + timeout
+
+        while time.monotonic() < deadline:
+            current = self._live_pod(pod)
+
+            if current.status.pod_ip:
+                code, output = self._exec(
+                    current,
+                    [
+                        "bash", "-c",
+                        'echo > "/dev/tcp/$1/$2"',
+                        "port-check",
+                        current.status.pod_ip,
+                        str(port)
+                    ],
+                    timeout=5,
+                    check=False
+                )
+
+                if code == 0:
+                    return current
+
+            time.sleep(1)
+
+        raise TimeoutError(
+            f"Port {port} is not available in {pod.metadata.name}"
+        )
+
+    def status(self, name):
+        pod = self.api.read_namespaced_pod(
+            name=name,
+            namespace=self.namespace
+        )
+
+        return pod.status
+
+    def list(self):
+        return self.api.list_namespaced_pod(
+            namespace=self.namespace,
+            label_selector="app=esit-island"
+        ).items
+
+    def _live_pod(self, pod):
+        current = self.api.read_namespaced_pod(
+            name=pod.metadata.name,
+            namespace=self.namespace,
+            _request_timeout=(5, 10),
+        )
+
+        if current.metadata.uid != pod.metadata.uid:
+            raise RuntimeError("Sandbox identity has changed")
+
+        if current.metadata.deletion_timestamp is not None:
+            raise RuntimeError("Sandbox is being deleted")
+
+        if current.status.phase in ("Succeeded", "Failed"):
+            raise RuntimeError(
+                f"Sandbox has terminated: {current.status.reason}"
+            )
+
+        return current
+
+    def _exec(self, pod, command, *, timeout=30,
+          stdin=None, check=True):
+
+        self._live_pod(pod)
+
+        args = [
+            str(ROOT / "setup/kubectl"),
+            "--kubeconfig", str(ROOT / "setup/kubeconfig"),
+            "--namespace", self.namespace,
+            "exec", pod.metadata.name,
+            "-c", "sandbox",
+        ]
+
+        if stdin is not None:
+            args.append("-i")
+
+        args.extend(["--", *command])
+
+        result = subprocess.run(
+            args,
+            stdin=stdin if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            check=False
+        )
+
+        output = result.stdout.decode(
+            "utf-8", errors="replace"
+        )
+
+        if check and result.returncode != 0:
+            raise RuntimeError(
+                f"Command failed in {pod.metadata.name} "
+                f"(exit code: {result.returncode}):\n{output}"
+            )
+
+        return result.returncode, output

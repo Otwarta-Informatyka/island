@@ -1,0 +1,17 @@
+services:
+  core:
+    build:
+      context: .
+      dockerfile: ./setup/dockerfile
+      args:
+        ISLAND_UID: "10001"
+        ISLAND_GID: "10001"
+    user: "10001:10001"
+    env_file: .env
+    security_opt:
+      - seccomp:unconfined
+      - apparmor:unconfined
+    mem_limit: 3G
+    memswap_limit: 3G 
+    cpus: 4
+    command: python3 /island/core.py 3
