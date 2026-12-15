@@ -1,5 +1,7 @@
 services:
+
   core:
+    network_mode: host
     build:
       context: .
       dockerfile: ./setup/dockerfile
@@ -8,10 +10,34 @@ services:
         ISLAND_GID: "10001"
     user: "10001:10001"
     env_file: .env
-    security_opt:
-      - seccomp:unconfined
-      - apparmor:unconfined
     mem_limit: 3G
     memswap_limit: 3G 
     cpus: 4
-    command: python3 /island/core.py 3
+    command: python3 /island/core.py 1
+
+  registry-mirror:
+    image: registry:3
+    restart: unless-stopped
+    ports:
+      - "${KUBERNETES_GATEWAY}:5000:5000"
+    environment:
+      REGISTRY_PROXY_REMOTEURL: https://registry-1.docker.io
+    volumes:
+      - registry-mirror-data:/var/lib/registry
+
+  registry-cache:
+    image: registry:3
+    restart: unless-stopped
+    profiles:
+      - build-cache
+    ports:
+      - "${KUBERNETES_GATEWAY}:5001:5000"
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    volumes:
+      - registry-cache-data:/var/lib/registry
+
+
+volumes:
+  registry-mirror-data:
+  registry-cache-data:

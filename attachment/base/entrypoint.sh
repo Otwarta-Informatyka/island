@@ -9,4 +9,6 @@ exec dockerd \
     --ip6tables=false \
     --storage-driver=overlay2 \
     --bridge=none \
+    --registry-mirror="http://${DOCKER_MIRROR_ADDR}" \
+    --insecure-registry="${DOCKER_MIRROR_ADDR}" \
     --host=unix:///var/run/docker.sock

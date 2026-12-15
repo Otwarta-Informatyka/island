@@ -27,6 +27,11 @@ spec:
             - ALL
         seccompProfile:
           type: Unconfined
+      env:
+        - name: DOCKER_MIRROR_ADDR
+          value: "172.23.0.1:5000"
+        - name: DOCKER_BUILDKIT
+          value: "1"
 
       resources:
         requests:

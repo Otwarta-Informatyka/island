@@ -3,9 +3,11 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import os
 
 import yaml
 from kubernetes import client, config
+from kubernetes.client.exceptions import ApiException
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +43,17 @@ class SandboxManager:
 
         manifest["metadata"].setdefault("labels", {})
         manifest["metadata"]["labels"]["esit-sandbox-instance"] = uuid4().hex
+
+        manifest["spec"]["containers"][0]["env"] = [
+            {
+                "name": "DOCKER_MIRROR_ADDR",
+                "value": f"{os.environ['KUBERNETES_GATEWAY']}:5000"
+            },
+            {
+                "name": "DOCKER_BUILDKIT",
+                "value": "1"
+            }
+        ]
 
         return self.api.create_namespaced_pod(
             namespace=self.namespace,
@@ -169,6 +182,29 @@ class SandboxManager:
                 return current
             time.sleep(1)
         raise TimeoutError(f"Docker daemon not ready in {pod.metadata.name}")
+
+    def wait_until_finished(self, pod, interval=3, sleep=time.sleep):
+        while True:
+            try:
+                current = self.api.read_namespaced_pod(
+                    name=pod.metadata.name,
+                    namespace=self.namespace,
+                    _request_timeout=(5, 10)
+                )
+
+            except ApiException as e:
+                if e.status == 404:
+                    return
+
+                raise
+
+            if current.metadata.uid != pod.metadata.uid:
+                return
+
+            if current.status.phase in ("Succeeded", "Failed"):
+                return
+
+            sleep(interval)
 
     def wait_for_port(self, pod, port, timeout=30):
         port = int(port)

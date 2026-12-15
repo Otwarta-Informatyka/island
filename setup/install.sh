@@ -8,6 +8,7 @@ chmod +x kubectl
 
 # loading gVisor
 ./kubectl apply -f ../pods/runtime/runtimeclass.yaml
+
 cd ../
 export KUBECONFIG="$PWD/setup/kubeconfig"
 

@@ -5,7 +5,7 @@ import json
 import pika
 import datetime
 
-from obj.Submission import Submission
+from include.api.submission import Submission
 
 import include.api.api as api
 import include.api.config.config as config
@@ -268,6 +268,20 @@ def main(island_id):
             ch.basic_ack(
                 delivery_tag=method.delivery_tag,
             )
+            #logger.info(
+            #    f"Waiting for sandbox {pod.metadata.name} to finish."
+            #)
+#
+            #manager.wait_until_finished(
+            #    pod,
+            #    interval=3,
+            #    sleep=connection.sleep
+            #)
+#
+            #logger.info(
+            #    f"Sandbox {pod.metadata.name} finished. "
+            #    "Worker is available again."
+            #)
 
     channel.basic_qos(prefetch_count=1)
     channel.basic_consume(

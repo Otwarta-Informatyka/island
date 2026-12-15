@@ -5,6 +5,7 @@ setup/kind
 __pycache__/
 *.pyc
 .venv/
+.env
 venv/
 logs/
 include/inout/*
